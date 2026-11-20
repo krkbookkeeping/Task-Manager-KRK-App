@@ -2574,9 +2574,9 @@ main.has-parked-tray .dashboard-layout {
     background: white;
     transition: transform 0.2s;
 }
-.table-groups-switch input:checked + .table-groups-switch-track { background: var(--primary); }
+.table-groups-switch input:checked + .table-groups-switch-track { background: var(--accent); }
 .table-groups-switch input:checked + .table-groups-switch-track::after { transform: translateX(14px); }
-.table-groups-switch input:focus-visible + .table-groups-switch-track { outline: 2px solid var(--primary); outline-offset: 2px; }
+.table-groups-switch input:focus-visible + .table-groups-switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
 .table-groups-switch:has(input:disabled) { opacity: 0.5; cursor: default; }
 
 .table-group {
