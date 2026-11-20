@@ -7,7 +7,7 @@
     <meta name="description" content="Task Manager KRK — Cloud-based task management for teams and freelancers">
     <title>Task Manager KRK</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="./src/css/style.css?v=20">
+    <link rel="stylesheet" href="./src/css/style.css?v=21">
     <!-- Google Material Symbols (Outlined) -->
     <link rel="stylesheet"
         href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=swap">
@@ -157,9 +157,12 @@
                         <input type="checkbox" id="search-include-archived" style="accent-color: var(--text-muted); cursor: pointer;">
                         Archived
                     </label>
-                    <button class="btn btn-sm btn-outline btn-expand-table-groups" id="btn-expand-table-groups" type="button" title="Expand all table groups" disabled>
-                        Expand all
-                    </button>
+                    <label class="table-groups-switch" title="Expand or collapse all table groups">
+                        <span>Expanded</span>
+                        <input id="table-groups-collapsed" type="checkbox" role="switch" aria-label="Collapse all table groups" disabled>
+                        <span class="table-groups-switch-track" aria-hidden="true"></span>
+                        <span>Collapsed</span>
+                    </label>
                 </div>
 
                 <!-- Header Actions: Task view controls (hidden when bookmarks active) -->
@@ -1314,7 +1317,7 @@
     <script src="./src/js/ui-helpers.js"></script>
 
     <!-- App module (Firebase, future features) -->
-    <script type="module" src="./src/js/app.js?v=4"></script>
+    <script type="module" src="./src/js/app.js?v=5"></script>
 </body>
 
 </html>

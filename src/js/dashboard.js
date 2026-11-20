@@ -183,7 +183,7 @@ export class Dashboard {
         const sort = document.getElementById('table-sort');
         const sortScope = document.getElementById('table-sort-scope');
         const direction = document.getElementById('btn-table-sort-direction');
-        const expandAllGroups = document.getElementById('btn-expand-table-groups');
+        const groupsSwitch = document.getElementById('table-groups-collapsed');
         bucketsBtn?.classList.toggle('active', this.viewMode === 'buckets');
         tableBtn?.classList.toggle('active', this.viewMode === 'table');
         if (grouping) { grouping.value = this.tableGrouping; grouping.disabled = this.viewMode !== 'table'; }
@@ -196,7 +196,7 @@ export class Dashboard {
             direction.disabled = this.viewMode !== 'table';
             direction.querySelector('span').textContent = this.tableSortDirection === 'asc' ? 'arrow_upward' : 'arrow_downward';
         }
-        if (expandAllGroups) expandAllGroups.disabled = this.viewMode !== 'table';
+        if (groupsSwitch) groupsSwitch.disabled = this.viewMode !== 'table';
     }
 
     syncTableSecondaryGrouping(select = document.getElementById('table-secondary-grouping')) {
@@ -740,6 +740,11 @@ export class Dashboard {
             view.appendChild(section);
         });
         this.gridEl.appendChild(view);
+        const groupsSwitch = document.getElementById('table-groups-collapsed');
+        if (groupsSwitch) {
+            const groupSections = [...view.querySelectorAll('.table-group')];
+            groupsSwitch.checked = groupSections.length > 0 && groupSections.every(group => this.collapsedTableGroups.has(group.dataset.groupKey));
+        }
         if (this.hasActiveTaskFilters()) {
             const counter = document.createElement('div');
             counter.className = 'table-results-counter';
@@ -1979,7 +1984,7 @@ export class Dashboard {
         const tableSort = document.getElementById('table-sort');
         const tableSortScope = document.getElementById('table-sort-scope');
         const tableDirection = document.getElementById('btn-table-sort-direction');
-        const expandAllTableGroups = document.getElementById('btn-expand-table-groups');
+        const groupsSwitch = document.getElementById('table-groups-collapsed');
         document.addEventListener('click', event => {
             const controls = document.querySelector('.saved-search-controls');
             const menu = document.getElementById('saved-search-menu');
@@ -1998,10 +2003,20 @@ export class Dashboard {
         };
         bucketsViewBtn?.addEventListener('click', () => setTableView('buckets'), { signal });
         tableViewBtn?.addEventListener('click', () => setTableView('table'), { signal });
-        expandAllTableGroups?.addEventListener('click', () => {
-            this.collapsedTableGroups.clear();
-            this.collapsedTableSecondaryGroups.clear();
-            if (this.viewMode === 'table') this.renderTableView();
+        groupsSwitch?.addEventListener('change', () => {
+            if (this.viewMode !== 'table') return;
+            if (groupsSwitch.checked) {
+                this.gridEl.querySelectorAll('.table-group').forEach(group => {
+                    this.collapsedTableGroups.add(group.dataset.groupKey);
+                });
+                this.gridEl.querySelectorAll('.table-secondary-row').forEach(row => {
+                    this.collapsedTableSecondaryGroups.add(row.dataset.collapseKey);
+                });
+            } else {
+                this.collapsedTableGroups.clear();
+                this.collapsedTableSecondaryGroups.clear();
+            }
+            this.renderTableView();
         }, { signal });
         tableGrouping?.addEventListener('change', async () => {
             this.tablePreferencesChanged = true;

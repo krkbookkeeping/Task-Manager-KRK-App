@@ -2546,6 +2546,39 @@ main.has-parked-tray .dashboard-layout {
     font-weight: 600;
 }
 
+.table-groups-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    cursor: pointer;
+    font-size: 0.75rem;
+}
+.table-groups-switch input { position: absolute; opacity: 0; }
+.table-groups-switch-track {
+    width: 32px;
+    height: 18px;
+    border-radius: 9px;
+    background: var(--text-muted);
+    position: relative;
+    transition: background 0.2s;
+}
+.table-groups-switch-track::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: white;
+    transition: transform 0.2s;
+}
+.table-groups-switch input:checked + .table-groups-switch-track { background: var(--primary); }
+.table-groups-switch input:checked + .table-groups-switch-track::after { transform: translateX(14px); }
+.table-groups-switch input:focus-visible + .table-groups-switch-track { outline: 2px solid var(--primary); outline-offset: 2px; }
+.table-groups-switch:has(input:disabled) { opacity: 0.5; cursor: default; }
+
 .table-group {
     margin-bottom: 6px;
     border: 1px solid var(--border-light);
