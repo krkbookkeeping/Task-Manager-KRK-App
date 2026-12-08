@@ -1,5 +1,5 @@
 import { db } from '../firebase-config.js';
-import { collection, doc, setDoc, getDocs, getDoc, onSnapshot, serverTimestamp, query, orderBy, deleteDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { collection, doc, setDoc, getDocs, getDoc, onSnapshot, serverTimestamp, query, orderBy, deleteDoc, updateDoc, where, writeBatch, FieldPath, runTransaction } from 'firebase/firestore';
 
 // References: users/{uid}/workspaces/{wid}/boards/{bid}/tasks/{tid}
 
@@ -75,6 +75,34 @@ export const taskService = {
     async update(uid, wid, bid, tid, updates) {
         const taskRef = doc(db, 'users', uid, 'workspaces', wid, 'boards', bid, 'tasks', tid);
         await updateDoc(taskRef, updates);
+    },
+
+    async saveGalleryTaskDrop(uid, wid, bid, { taskId, sourceLabelId, targetLabelId, sourceIsSystem, move, orderUpdates, manualSort }) {
+        const tasksRef = this.getCollectionRef(uid, wid, bid);
+        const taskRef = doc(tasksRef, taskId);
+        await runTransaction(db, async transaction => {
+            const task = (await transaction.get(taskRef)).data();
+            if (!task || task.completed || task.archived) return;
+            const currentLabels = task.labels || [];
+            if (!currentLabels.includes(sourceLabelId) && !(sourceIsSystem && !currentLabels.length)) return;
+
+            if (sourceLabelId !== targetLabelId) {
+                const labels = currentLabels.filter(id => !move || id !== sourceLabelId);
+                if (!move && sourceIsSystem && !labels.length) labels.push(sourceLabelId);
+                if (!labels.includes(targetLabelId)) labels.push(targetLabelId);
+                transaction.update(taskRef, { labels });
+            }
+
+            const orderField = new FieldPath('order', targetLabelId);
+            for (const [id, order] of orderUpdates) {
+                transaction.update(doc(tasksRef, id), orderField, order);
+            }
+
+            if (manualSort) {
+                const boardRef = doc(db, 'users', uid, 'workspaces', wid, 'boards', bid);
+                transaction.update(boardRef, new FieldPath('gallery', 'sortModes', targetLabelId), 'manual');
+            }
+        });
     },
 
     async delete(uid, wid, bid, tid) {

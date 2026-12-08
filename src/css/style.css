@@ -2432,6 +2432,7 @@ main.has-parked-tray .dashboard-layout {
 #btn-sort-all-date,
 #star-filter-bar label,
 .table-view-controls,
+.view-toggle,
 .class-filter-icons { flex: 0 0 auto; white-space: nowrap; }
 
 .class-filter-icons {
@@ -2498,6 +2499,11 @@ main.has-parked-tray .dashboard-layout {
     font-size: 0.75rem;
 }
 
+.view-toggle .btn.active {
+    color: var(--accent);
+    background: var(--accent-subtle);
+}
+
 .view-toggle .material-symbols-outlined {
     font-size: 15px;
 }
@@ -2529,6 +2535,136 @@ main.has-parked-tray .dashboard-layout {
     overflow-y: auto;
     overflow-x: hidden;
 }
+
+#star-filter-bar[data-view="gallery"] #table-grouping,
+#star-filter-bar[data-view="gallery"] #table-secondary-grouping,
+#star-filter-bar[data-view="gallery"] #table-sort,
+#star-filter-bar[data-view="gallery"] #btn-table-sort-direction,
+#star-filter-bar[data-view="gallery"] #table-sort-scope,
+#star-filter-bar[data-view="gallery"] .table-sort-divider {
+    display: none;
+}
+
+.bucket-grid.gallery-view {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 248px), 1fr));
+    align-content: start;
+    align-items: start;
+    gap: 12px;
+    overflow: hidden auto;
+    padding: 4px 6px 12px;
+    min-height: 0;
+    min-width: 0;
+}
+
+.gallery-view .gallery-empty-state {
+    grid-column: 1 / -1;
+}
+
+.gallery-view > .gallery-tile {
+    min-width: 0;
+    min-height: 0;
+    height: 248px;
+    align-self: start;
+    cursor: default;
+}
+
+.gallery-tile.gallery-collapsed {
+    height: auto;
+}
+
+.gallery-tile:focus-within,
+.gallery-tile:has(.label-options-menu[style*="flex"]) {
+    z-index: 2;
+}
+
+.gallery-tile .bucket-header {
+    flex: none;
+    gap: 4px;
+    padding: 5px 7px;
+    background: color-mix(in srgb, var(--gallery-bucket-color) 14%, var(--bg-surface));
+    border-radius: calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0 0;
+}
+
+.gallery-tile.gallery-collapsed .bucket-header {
+    border-bottom: 0;
+    border-radius: calc(var(--radius-lg) - 1px);
+}
+
+.gallery-tile .bucket-header h4 {
+    flex: 1;
+    min-width: 0;
+}
+
+.gallery-tile .label-name-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gallery-tile .gallery-toggle,
+.gallery-tile .gallery-drag-handle {
+    flex: none;
+    width: 26px;
+    height: 30px;
+    padding: 0;
+}
+
+.gallery-tile .gallery-drag-handle { cursor: grab; }
+.gallery-tile .gallery-drag-handle:active { cursor: grabbing; }
+.gallery-tile .gallery-toggle .material-symbols-outlined { font-size: 18px; }
+.gallery-tile .gallery-drag-handle .material-symbols-outlined { font-size: 20px; }
+
+.gallery-tile-body:not([hidden]) {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.gallery-tile .bucket-cards {
+    min-height: 0;
+    padding: 5px;
+}
+
+.gallery-tile .dashboard-punches { gap: 2px; }
+.gallery-tile .dashboard-punch { padding: 1px 4px; }
+
+.gallery-tile .quick-add-task {
+    flex: none;
+    border-top: 1px solid var(--border-light);
+}
+
+.gallery-tile.gallery-dragging { opacity: 0.45; }
+.gallery-tile.gallery-task-target { outline: 2px solid var(--accent); outline-offset: 1px; }
+.gallery-task-before { box-shadow: 0 -3px 0 var(--accent); }
+
+.gallery-tile[data-gallery-insert]::after {
+    content: "";
+    position: absolute;
+    z-index: 3;
+    border-radius: 2px;
+    background: var(--accent);
+    pointer-events: none;
+}
+
+.gallery-tile[data-gallery-insert="before"]::after,
+.gallery-tile[data-gallery-insert="after"]::after {
+    inset-block: -3px 0;
+    width: 3px;
+}
+
+.gallery-tile[data-gallery-insert="before"]::after { left: -6px; }
+.gallery-tile[data-gallery-insert="after"]::after { right: -6px; }
+
+.gallery-tile[data-gallery-insert="above"]::after,
+.gallery-tile[data-gallery-insert="below"]::after {
+    inset-inline: 0;
+    height: 3px;
+}
+
+.gallery-tile[data-gallery-insert="above"]::after { top: -7px; }
+.gallery-tile[data-gallery-insert="below"]::after { bottom: -6px; }
 
 .table-results-counter {
     position: sticky;

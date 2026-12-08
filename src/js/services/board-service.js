@@ -1,5 +1,5 @@
 import { db } from '../firebase-config.js';
-import { collection, doc, setDoc, getDocs, onSnapshot, serverTimestamp, query, orderBy, deleteDoc } from 'firebase/firestore';
+import { collection, doc, setDoc, getDocs, onSnapshot, serverTimestamp, query, orderBy, deleteDoc, FieldPath, updateDoc } from 'firebase/firestore';
 
 // References: users/{uid}/workspaces/{wid}/boards/{bid}
 
@@ -29,6 +29,18 @@ export const boardService = {
             const boards = snapshot.docs.map(doc => doc.data());
             callback(boards);
         });
+    },
+
+    subscribeGallery(uid, wid, bid, callback, onError) {
+        const boardRef = doc(this.getCollectionRef(uid, wid), bid);
+        return onSnapshot(boardRef, snapshot => callback(snapshot.data()?.gallery || {}), onError);
+    },
+
+    async updateGallery(uid, wid, bid, changes) {
+        const boardRef = doc(this.getCollectionRef(uid, wid), bid);
+        const fields = changes.flatMap(([path, value]) => [new FieldPath('gallery', ...path), value]);
+        const [firstField, firstValue, ...remainingFields] = fields;
+        await updateDoc(boardRef, firstField, firstValue, ...remainingFields);
     },
 
     async getAllUnarchived(uid, wid) {

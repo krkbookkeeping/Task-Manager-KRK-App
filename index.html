@@ -7,14 +7,14 @@
     <meta name="description" content="Task Manager KRK — Cloud-based task management for teams and freelancers">
     <title>Task Manager KRK</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="./src/css/style.css?v=22">
+    <link rel="stylesheet" href="./src/css/style.css?v=23">
     <!-- Google Material Symbols (Outlined) -->
     <link rel="stylesheet"
         href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=swap">
     <link rel="stylesheet" href="./src/css/modal.css?v=2">
     <link rel="stylesheet" href="./src/css/task-detail.css?v=4">
     <link rel="stylesheet" href="./src/css/calendar.css?v=4">
-    <link rel="stylesheet" href="./src/css/mobile.css?v=14">
+    <link rel="stylesheet" href="./src/css/mobile.css?v=15">
 
     <!-- Import Map: lets the browser resolve bare Firebase specifiers without a bundler -->
     <script type="importmap">
@@ -157,7 +157,7 @@
                         <input type="checkbox" id="search-include-archived" style="accent-color: var(--text-muted); cursor: pointer;">
                         Archived
                     </label>
-                    <label class="table-groups-switch" title="Expand or collapse all table groups">
+                    <label class="table-groups-switch" title="Expand or collapse all groups">
                         <span>Expanded</span>
                         <input id="table-groups-collapsed" type="checkbox" role="switch" aria-label="Collapse all table groups" disabled>
                         <span class="table-groups-switch-track" aria-hidden="true"></span>
@@ -476,6 +476,11 @@
                         <div id="star-filter-bar" class="star-filter-bar"
                             style="margin: 0 var(--spacing-6) var(--spacing-4) 0; display: flex; align-items: center; justify-content: space-between;">
                             <div style="display: flex; align-items: center; gap: 8px;">
+                                <div class="view-toggle" role="group" aria-label="Dashboard view">
+                                    <button class="btn btn-sm btn-outline active" id="btn-view-buckets" type="button" title="Bucket view" aria-pressed="true"><span class="material-symbols-outlined">view_kanban</span> Buckets</button>
+                                    <button class="btn btn-sm btn-outline" id="btn-view-table" type="button" title="Table view" aria-pressed="false"><span class="material-symbols-outlined">table_rows</span> Table</button>
+                                    <button class="btn btn-sm btn-outline" id="btn-view-gallery" type="button" title="Gallery view" aria-pressed="false"><span class="material-symbols-outlined">grid_view</span> Gallery</button>
+                                </div>
                                 <button class="btn btn-sm btn-outline btn-star-filter" id="btn-star-filter"
                                     type="button">
                                     <span class="material-symbols-outlined" id="star-filter-icon"
@@ -496,11 +501,7 @@
                                     Past Due
                                 </label>
                                 <div id="class-filter-icons" class="class-filter-icons" role="group" aria-label="Filter tasks by class"></div>
-                                <div class="table-view-controls" aria-label="Table view controls">
-                                    <div class="view-toggle" role="group" aria-label="Dashboard view">
-                                        <button class="btn btn-sm btn-outline active" id="btn-view-buckets" type="button" title="Bucket view"><span class="material-symbols-outlined">view_kanban</span> Buckets</button>
-                                        <button class="btn btn-sm btn-outline" id="btn-view-table" type="button" title="Table view"><span class="material-symbols-outlined">table_rows</span> Table</button>
-                                    </div>
+                                <div class="table-view-controls" aria-label="Task filters and table options">
                                     <select id="table-grouping" class="table-control" title="Group table rows">
                                         <option value="none">No grouping</option>
                                         <option value="bucket">By bucket</option>
@@ -529,7 +530,7 @@
                                     </div>
                                     <button class="btn btn-sm btn-outline" id="btn-table-sort-direction" type="button" title="Reverse sort order"><span class="material-symbols-outlined">arrow_upward</span></button>
                                 </div>
-                                <div style="width: 1px; height: 18px; background: var(--border-light); margin: 0 4px;"></div>
+                                <div class="table-sort-divider" style="width: 1px; height: 18px; background: var(--border-light); margin: 0 4px;"></div>
                                 <select id="table-sort-scope" class="table-control" title="Apply sorting overall or within each group">
                                     <option value="within">Sort2</option>
                                     <option value="overall">Overall</option>
@@ -1317,7 +1318,7 @@
     <script src="./src/js/ui-helpers.js"></script>
 
     <!-- App module (Firebase, future features) -->
-    <script type="module" src="./src/js/app.js?v=5"></script>
+    <script type="module" src="./src/js/app.js?v=6"></script>
 </body>
 
 </html>

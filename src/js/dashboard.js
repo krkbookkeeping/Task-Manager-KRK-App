@@ -1,9 +1,10 @@
 import { labelService } from './services/label-service.js';
 import { tagService } from './services/tag-service.js';
 import { classService } from './services/class-service.js';
-import { taskService } from './services/task-service.js';
+import { taskService } from './services/task-service.js?v=2';
 import { savedSearchService } from './services/saved-search-service.js';
 import { workspaceService } from './services/workspace-service.js';
+import { boardService } from './services/board-service.js?v=2';
 import { DASHBOARD_PUNCH_OFFSETS, calculateOffsetDate } from './utils/date-utils.js';
 
 export class Dashboard {
@@ -32,6 +33,10 @@ export class Dashboard {
         this.searchArchivedTasks = []; // Archived tasks loaded for search
         this.savedSearches = []; // Saved per-workspace search states
         this.viewMode = 'buckets';
+        this.gallery = {};
+        this.collapseEmpty = false;
+        this.galleryDrag = null;
+        this.galleryRenderPending = false;
         this.tableGrouping = 'none';
         this.tableSecondaryGrouping = 'none';
         this.tableSort = 'dueDate';
@@ -68,12 +73,20 @@ export class Dashboard {
 
     init() {
         if (!this.gridEl) return;
+        this._abortController?.abort();
+        this._abortController = new AbortController();
+        const { signal } = this._abortController;
 
         // Subscribe to Labels
         this.unsubLabels = labelService.subscribe(this.uid, this.workspaceId, (labels) => {
             this.labels = labels;
             this.render();
         });
+
+        this.unsubGallery = boardService.subscribeGallery(this.uid, this.workspaceId, this.boardId, gallery => {
+            this.gallery = gallery;
+            if (this.viewMode === 'gallery') this.render();
+        }, error => console.error('Unable to load Gallery layout:', error));
 
         // Subscribe to Tasks
         this.unsubTasks = taskService.subscribeActive(this.uid, this.workspaceId, this.boardId, (tasks) => {
@@ -106,17 +119,20 @@ export class Dashboard {
         });
 
         workspaceService.get(this.uid, this.workspaceId).then((workspace) => {
+            if (signal.aborted) return;
             const tableView = workspace?.settings?.tableView;
             this.crossBucketDefault = workspace?.settings?.crossBucketDefault || this.crossBucketDefault;
-            if (this.tablePreferencesChanged) return;
-            if (!tableView) return;
+            this.collapseEmpty = workspace?.settings?.collapseEmpty ?? false;
+            if (!tableView || this.tablePreferencesChanged) {
+                if (this.viewMode === 'gallery') this.render();
+                return;
+            }
             this.viewMode = tableView.viewMode || this.viewMode;
             this.tableGrouping = tableView.grouping || this.tableGrouping;
             this.tableSecondaryGrouping = tableView.secondaryGrouping || this.tableSecondaryGrouping;
             this.tableSort = tableView.sort || this.tableSort;
             this.tableSortDirection = tableView.direction || this.tableSortDirection;
             this.tableSortScope = tableView.sortScope || this.tableSortScope;
-            this.syncTableControls();
             this.render();
         }).catch(err => console.warn('Unable to load table view preferences:', err));
 
@@ -133,17 +149,15 @@ export class Dashboard {
             }
             this.render();
             this.renderSavedSearches();
-        });
-
-        // Abort any previous event listeners (in case of re-init)
-        if (this._abortController) this._abortController.abort();
-        this._abortController = new AbortController();
+        }, { signal });
 
         this.setupEventListeners();
     }
 
     destroy() {
         if (this.unsubLabels) this.unsubLabels();
+        if (this.unsubGallery) this.unsubGallery();
+        this.bucketDragListeners?.abort();
         if (this.unsubTags) this.unsubTags();
         if (this.unsubClasses) this.unsubClasses();
         if (this.unsubTasks) this.unsubTasks();
@@ -174,8 +188,6 @@ export class Dashboard {
     }
 
     syncTableControls() {
-        const bucketsBtn = document.getElementById('btn-view-buckets');
-        const tableBtn = document.getElementById('btn-view-table');
         const grouping = document.getElementById('table-grouping');
         const secondaryGrouping = document.getElementById('table-secondary-grouping');
         const tagFilter = document.getElementById('tag-filter');
@@ -184,8 +196,14 @@ export class Dashboard {
         const sortScope = document.getElementById('table-sort-scope');
         const direction = document.getElementById('btn-table-sort-direction');
         const groupsSwitch = document.getElementById('table-groups-collapsed');
-        bucketsBtn?.classList.toggle('active', this.viewMode === 'buckets');
-        tableBtn?.classList.toggle('active', this.viewMode === 'table');
+        for (const mode of ['buckets', 'table', 'gallery']) {
+            const button = document.getElementById(`btn-view-${mode}`);
+            const active = this.viewMode === mode;
+            button?.classList.toggle('active', active);
+            button?.setAttribute('aria-pressed', active);
+        }
+        const toolbar = document.getElementById('star-filter-bar');
+        if (toolbar) toolbar.dataset.view = this.viewMode;
         if (grouping) { grouping.value = this.tableGrouping; grouping.disabled = this.viewMode !== 'table'; }
         this.syncTableSecondaryGrouping(secondaryGrouping);
         if (tagFilter) { tagFilter.value = this.tagFilter; tagFilter.disabled = false; }
@@ -196,7 +214,11 @@ export class Dashboard {
             direction.disabled = this.viewMode !== 'table';
             direction.querySelector('span').textContent = this.tableSortDirection === 'asc' ? 'arrow_upward' : 'arrow_downward';
         }
-        if (groupsSwitch) groupsSwitch.disabled = this.viewMode !== 'table';
+        if (groupsSwitch) {
+            groupsSwitch.disabled = this.viewMode === 'buckets';
+            if (groupsSwitch.disabled) groupsSwitch.checked = false;
+            groupsSwitch.setAttribute('aria-label', this.viewMode === 'gallery' ? 'Collapse all Gallery buckets' : 'Collapse all table groups');
+        }
     }
 
     syncTableSecondaryGrouping(select = document.getElementById('table-secondary-grouping')) {
@@ -1040,13 +1062,67 @@ export class Dashboard {
         return group.dropDate || null;
     }
 
+    getGalleryLabels(includeParked = false) {
+        const positions = new Map((this.gallery.order || []).map((id, index) => [id, index]));
+        return this.labels.filter(label => includeParked || !label.isParked).sort((a, b) =>
+            (positions.get(a.id) ?? positions.size) - (positions.get(b.id) ?? positions.size)
+        );
+    }
+
+    taskIsInBucket(task, label) {
+        return task.labels?.includes(label.id) || (label.isSystem && !task.labels?.length);
+    }
+
+    async saveGalleryChanges(changes) {
+        if (!changes.length) return;
+        try {
+            await boardService.updateGallery(this.uid, this.workspaceId, this.boardId, changes);
+        } catch (error) {
+            console.error('Failed to save Gallery preferences:', error);
+            this.render();
+            alert('Could not save the Gallery layout. Please try again.');
+        }
+    }
+
+    get bucketSortModes() {
+        return this.viewMode === 'gallery' ? (this.gallery.sortModes || {}) : this.bucketSortMode;
+    }
+
+    sortBucketTasks(tasks, labelId) {
+        const sortMode = this.bucketSortModes[labelId] || 'manual';
+        if (sortMode === 'name') {
+            return tasks.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+        }
+        if (sortMode === 'date') {
+            return tasks.sort((a, b) => Number(b.starred === true) - Number(a.starred === true) ||
+                (a.dueDate || '\uffff').localeCompare(b.dueDate || '\uffff'));
+        }
+        return tasks.sort((a, b) => (a.order?.[labelId] || 0) - (b.order?.[labelId] || 0));
+    }
+
     render() {
         if (!this.gridEl) return;
+        const isGallery = this.viewMode === 'gallery';
+        if (isGallery && this.galleryDrag) {
+            this.galleryRenderPending = true;
+            return;
+        }
+        this.gridEl.classList.toggle('gallery-view', isGallery);
+        if (this.viewMode !== 'buckets') this.bucketDragListeners?.abort();
         if (this.viewMode === 'table') {
+            this.updateSortAllUI();
             this.renderTableView();
             return;
         }
         this.gridEl.classList.remove('table-view');
+        this.syncTableControls();
+        this.updateSortAllUI();
+
+        const galleryScroll = isGallery ? this.gridEl.scrollTop : 0;
+        const taskListScroll = isGallery ? new Map(
+            Array.from(this.gridEl.querySelectorAll('.gallery-tile .bucket-cards'), list => [list.dataset.labelId, list.scrollTop])
+        ) : null;
+        const focusedToggle = isGallery && document.activeElement?.closest('.gallery-toggle, .gallery-drag-handle');
         // Reset zoom on mobile so cards render at full size
         if (window.matchMedia('(max-width: 768px)').matches) {
             this.gridEl.style.zoom = '';
@@ -1070,7 +1146,10 @@ export class Dashboard {
             allSearchableTasks.push(...this.searchArchivedTasks);
         }
 
-        if (this.starFilter || this.searchQuery || this.tagFilter || this.classFilter) {
+        if (isGallery) {
+            visibleLabels = this.getGalleryLabels();
+            parkedLabels = sortParked(this.labels.filter(label => label.isParked));
+        } else if (this.starFilter || this.searchQuery || this.tagFilter || this.classFilter) {
             // When star filter or search is active, dynamically show/hide buckets
             // based on whether they contain matching tasks
             const nowStr = new Date().toISOString().split('T')[0];
@@ -1115,6 +1194,11 @@ export class Dashboard {
         // Empty state: no labels at all — show CTA
         if (visibleLabels.length === 0 && parkedLabels.length === 0) {
             const emptyState = document.createElement('div');
+            if (isGallery) {
+                emptyState.className = 'gallery-empty-state';
+                const switchAll = document.getElementById('table-groups-collapsed');
+                if (switchAll) switchAll.disabled = true;
+            }
             emptyState.style.cssText = 'display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 60px 20px; text-align: center; width: 100%;';
             emptyState.innerHTML = `
                 <span class="material-symbols-outlined" style="font-size: 48px; color: var(--text-muted); opacity: 0.5;">label</span>
@@ -1138,8 +1222,16 @@ export class Dashboard {
             return;
         }
 
+        const galleryMatches = isGallery ? this.getTableTasks() : null;
+        const filtered = this.hasActiveTaskFilters();
         // Render each label as a bucket
         visibleLabels.forEach((label) => {
+            if (isGallery) {
+                const tasks = galleryMatches.filter(task => this.taskIsInBucket(task, label));
+                const collapsed = this.gallery.collapsed?.[label.id] ?? (!tasks.length && (filtered || this.collapseEmpty));
+                this.renderBucket(label, tasks, collapsed);
+                return;
+            }
             // Parked tasks are intentionally absent from bucket cards. Their
             // only active representation is the Parked tray, where Restore
             // returns them to every bucket assigned by their labels.
@@ -1199,150 +1291,177 @@ export class Dashboard {
             if (this.classFilter) bucketTasks = bucketTasks.filter(t => this.classFilter === '__none__' ? !t.classId : t.classId === this.classFilter);
 
             // When filtering is active, skip buckets that end up empty
-            if ((this.starFilter || this.searchQuery || this.tagFilter || this.classFilter || this.currentFilterDate || this.thisWeekFilter || this.pastDueFilter) && bucketTasks.length === 0) {
+            if (filtered && bucketTasks.length === 0) {
                 return;
             }
-
-            // Sort tasks based on per-bucket sort mode
-            const sortMode = this.bucketSortMode[label.id] || 'manual';
-            if (sortMode === 'name') {
-                bucketTasks.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
-            } else if (sortMode === 'date') {
-                bucketTasks.sort((a, b) => {
-                    // Starred tasks always float to the top
-                    const aStarred = a.starred === true ? 1 : 0;
-                    const bStarred = b.starred === true ? 1 : 0;
-                    if (aStarred !== bStarred) return bStarred - aStarred;
-                    // Within the same starred group, sort by date
-                    if (!a.dueDate && !b.dueDate) return 0;
-                    if (!a.dueDate) return 1;
-                    if (!b.dueDate) return -1;
-                    return a.dueDate.localeCompare(b.dueDate);
-                });
-            } else {
-                // Manual / default: sort by order field
-                bucketTasks.sort((a, b) => {
-                    const orderA = a.order?.[label.id] || 0;
-                    const orderB = b.order?.[label.id] || 0;
-                    return orderA - orderB;
-                });
-            }
-
-            const bucketEl = document.createElement('div');
-            // Adding dynamic border color directly to the style
-            bucketEl.className = `bucket animate-slide-up ${bucketTasks.length === 0 ? 'bucket-empty' : ''}`;
-            bucketEl.style.borderTop = `4px solid ${label.color}`;
-            bucketEl.draggable = true;
-            bucketEl.setAttribute('data-label-id', label.id);
-            // ... rest of header, etc ...
-
-            // Header
-            const isSystemLabel = label.isSystem === true;
-            const headerHtml = `
-                <div class="bucket-header">
-                    <h4>
-                        <span class="label-dot" style="background-color: ${label.color};"></span>
-                        <span class="label-name-text">${this.escapeHtml(label.name)}</span>
-                    </h4>
-                    <div class="bucket-header-actions">
-                        <button class="btn-icon btn-sm btn-park-bucket" data-label-id="${label.id}" data-tooltip="Park / Hide Label">
-                            <span class="material-symbols-outlined" style="font-size: 16px;">visibility_off</span>
-                        </button>
-                        <span class="task-count">${bucketTasks.length}</span>
-                        <button class="btn-icon btn-sm btn-sort-bucket ${sortMode === 'name' ? 'sort-active' : ''}" data-label-id="${label.id}" data-sort="name" data-tooltip="Sort by Name">
-                            <span class="material-symbols-outlined" style="font-size: 16px;">sort_by_alpha</span>
-                        </button>
-                        <button class="btn-icon btn-sm btn-sort-bucket ${sortMode === 'date' ? 'sort-active' : ''}" data-label-id="${label.id}" data-sort="date" data-tooltip="Sort by Date">
-                            <span class="material-symbols-outlined" style="font-size: 16px;">calendar_month</span>
-                        </button>
-                        <div class="label-menu-wrapper" style="position: relative;">
-                            <button class="btn-icon btn-sm btn-label-menu" data-label-id="${label.id}" data-tooltip="More options">
-                                <span class="material-symbols-outlined">more_horiz</span>
-                            </button>
-                            <div class="label-options-menu" data-menu-for="${label.id}" style="display: none;">
-                                <button class="label-menu-item" data-action="rename" data-label-id="${label.id}">
-                                    <span class="material-symbols-outlined">edit</span>
-                                    Rename
-                                </button>
-                                <button class="label-menu-item" data-action="color" data-label-id="${label.id}">
-                                    <span class="material-symbols-outlined">palette</span>
-                                    Change Color
-                                    <input type="color" class="label-color-input" value="${label.color}" data-label-id="${label.id}" style="position:absolute; opacity:0; width:0; height:0; pointer-events:none;" />
-                                </button>
-                                ${isSystemLabel ? '' : `
-                                <div class="label-menu-divider"></div>
-                                <button class="label-menu-item label-menu-item-danger" data-action="delete" data-label-id="${label.id}">
-                                    <span class="material-symbols-outlined">delete</span>
-                                    Delete Label
-                                </button>
-                                `}
-                        </div>
-                    </div>
-                </div>
-            </div>
-            `;
-
-            // Cards container (Always render this so empty buckets have a drop zone)
-            let cardsHtml = '<div class="bucket-cards" data-label-id="' + label.id + '">';
-            bucketTasks.forEach(task => {
-                const dueDateStr = task.dueDate ? this.formatDate(task.dueDate) : 'No date';
-                const isStarred = task.starred === true;
-                const isInactive = task.completed === true || task.archived === true;
-                const isParked = task.parked === true;
-                const inactiveLabel = task.completed ? 'Completed' : (task.archived ? 'Archived' : '');
-                cardsHtml += `
-                    <div class="task-card ${isStarred ? 'task-starred' : ''} ${isInactive ? 'task-inactive' : ''} ${isParked ? 'task-parked' : ''}" data-task-id="${task.id}" draggable="${!isInactive}">
-                        <div class="task-card-title-row">
-                            <div class="task-card-title" style="${isInactive ? 'text-decoration: line-through; opacity: 0.6;' : ''}">${this.escapeHtml(task.title)}${isInactive ? ` <span style="font-size: 0.7rem; font-weight: 400; color: var(--text-muted);">(${inactiveLabel})</span>` : ''}</div>
-                            <div class="task-card-actions">
-                                <button class="btn-icon btn-star-card ${isStarred ? 'starred' : ''}" data-task-id="${task.id}" data-tooltip="${isStarred ? 'Unstar' : 'Star'}" style="padding: 0;">
-                                    <span class="material-symbols-outlined" style="font-size: 16px;">star</span>
-                                </button>
-                                ${isInactive ? '' : `<button class="btn-icon btn-park-card ${isParked ? 'parked-active' : ''}" data-task-id="${task.id}" data-tooltip="${isParked ? 'Remove from Tray' : 'Park Task'}" style="padding: 0;">
-                                    <span class="material-symbols-outlined" style="font-size: 14px;">dock_to_bottom</span>
-                                </button>`}
-                                ${isInactive ? '' : `<button class="btn-icon btn-complete-task" data-task-id="${task.id}" data-tooltip="Complete Task" style="padding: 0;">
-                                    <span class="material-symbols-outlined" style="font-size: 16px;">check_circle</span>
-                                </button>`}
-                            </div>
-                        </div>
-                        <div class="task-card-meta">
-                            ${task.dueDate ? `
-                            <div class="task-card-date-badge">
-                                <span class="material-symbols-outlined task-meta-icon">calendar_today</span>
-                                <span>${dueDateStr}</span>
-                            </div>
-                            ` : `
-                            <div style="display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted);">
-                                <span class="material-symbols-outlined task-meta-icon">calendar_today</span>
-                                <span>${dueDateStr}</span>
-                            </div>
-                            `}
-                            <div class="date-punches dashboard-punches">
-                                ${DASHBOARD_PUNCH_OFFSETS.map(offset => `
-                                    <button class="btn-date-punch dashboard-punch" data-task-id="${task.id}" data-offset="${offset}" title="Add ${offset}">
-                                        ${offset}
-                                    </button>
-                                `).join('')}
-                            </div>
-                        </div>
-                    </div>
-                `;
-            });
-            cardsHtml += '</div>';
-
-            // Quick Add Task inline
-            const quickAddHtml = `
-                <div class="quick-add-task" style="padding: 10px; display: flex; gap: 8px;">
-                    <input type="text" class="form-input form-input-sm quick-add-input" data-label-id="${label.id}" placeholder="Type task & press Enter..." />
-                </div>
-            `;
-
-            bucketEl.innerHTML = headerHtml + cardsHtml + quickAddHtml;
-            this.gridEl.appendChild(bucketEl);
+            this.renderBucket(label, bucketTasks);
         });
 
         this.bindEventsAfterRender();
+        if (isGallery) {
+            this.gridEl.scrollTop = galleryScroll;
+            const groupsSwitch = document.getElementById('table-groups-collapsed');
+            const tiles = [...this.gridEl.querySelectorAll('.bucket')];
+            this.gridEl.querySelectorAll('.gallery-tile .bucket-cards').forEach(list => {
+                list.scrollTop = taskListScroll.get(list.dataset.labelId) || 0;
+            });
+            if (groupsSwitch) {
+                groupsSwitch.disabled = !tiles.length;
+                groupsSwitch.checked = !!tiles.length && tiles.every(tile => tile.classList.contains('gallery-collapsed'));
+            }
+            if (focusedToggle) {
+                const tile = tiles.find(tile => tile.dataset.labelId === focusedToggle.dataset.labelId);
+                tile?.querySelector(focusedToggle.matches('.gallery-toggle') ? '.gallery-toggle' : '.gallery-drag-handle')?.focus({ preventScroll: true });
+            }
+        }
+    }
+
+    renderBucket(label, bucketTasks, collapsed = false) {
+        const isGallery = this.viewMode === 'gallery';
+        const sortMode = this.bucketSortModes[label.id] || 'manual';
+        this.sortBucketTasks(bucketTasks, label.id);
+        const bucketEl = document.createElement('div');
+        bucketEl.className = `bucket ${isGallery ? 'gallery-tile' : 'animate-slide-up'}`;
+        bucketEl.classList.toggle('bucket-empty', bucketTasks.length === 0);
+        bucketEl.classList.toggle('gallery-collapsed', collapsed);
+        bucketEl.style.borderTop = `4px solid ${label.color}`;
+        if (isGallery) bucketEl.style.setProperty('--gallery-bucket-color', label.color || 'var(--accent)');
+        bucketEl.draggable = !isGallery;
+        bucketEl.setAttribute('data-label-id', label.id);
+
+        // Header
+        const isSystemLabel = label.isSystem === true;
+        const sortButtons = `
+            <button type="button" class="btn-icon btn-sm btn-sort-bucket ${sortMode === 'name' ? 'sort-active' : ''}" data-label-id="${label.id}" data-sort="name" data-tooltip="Sort by Name" aria-label="Sort by name">
+                <span class="material-symbols-outlined" style="font-size: 16px;">sort_by_alpha</span>
+            </button>
+            <button type="button" class="btn-icon btn-sm btn-sort-bucket ${sortMode === 'date' ? 'sort-active' : ''}" data-label-id="${label.id}" data-sort="date" data-tooltip="Sort by Date" aria-label="Sort by date">
+                <span class="material-symbols-outlined" style="font-size: 16px;">calendar_month</span>
+            </button>
+        `;
+        const parkButton = `
+            <button type="button" class="btn-icon btn-sm btn-park-bucket" data-label-id="${label.id}" data-tooltip="Park / Hide Label" aria-label="Park or hide label">
+                <span class="material-symbols-outlined" style="font-size: 16px;">visibility_off</span>
+            </button>
+        `;
+        const headerHtml = `
+            <div class="bucket-header">
+                ${isGallery ? `
+                    <button type="button" class="btn-icon gallery-drag-handle" draggable="true" data-label-id="${label.id}"
+                        title="Drag to reorder, or use the arrow keys" aria-label="Reorder ${this.escapeHtml(label.name)} using the arrow keys">
+                        <span class="material-symbols-outlined">drag_indicator</span>
+                    </button>
+                    <button type="button" class="btn-icon gallery-toggle" data-label-id="${label.id}" aria-expanded="${!collapsed}"
+                        aria-controls="gallery-bucket-${label.id}" aria-label="${collapsed ? 'Expand' : 'Collapse'} ${this.escapeHtml(label.name)}">
+                        <span class="material-symbols-outlined">${collapsed ? 'chevron_right' : 'expand_more'}</span>
+                    </button>
+                ` : ''}
+                <h4>
+                    <span class="label-dot" style="background-color: ${label.color};"></span>
+                    <span class="label-name-text">${this.escapeHtml(label.name)}</span>
+                </h4>
+                <div class="bucket-header-actions">
+                    ${isGallery ? '' : parkButton}
+                    <span class="task-count">${bucketTasks.length}</span>
+                    ${isGallery ? '' : sortButtons}
+                    <div class="label-menu-wrapper" style="position: relative;">
+                        <button class="btn-icon btn-sm btn-label-menu" data-label-id="${label.id}" ${isGallery ? 'title="Bucket options"' : 'data-tooltip="More options"'}>
+                            <span class="material-symbols-outlined">more_horiz</span>
+                        </button>
+                        <div class="label-options-menu" data-menu-for="${label.id}" style="display: none;">
+                            ${isGallery ? `
+                            <button type="button" class="label-menu-item gallery-step" data-step="-1">Move bucket earlier</button>
+                            <button type="button" class="label-menu-item gallery-step" data-step="1">Move bucket later</button>
+                            <button type="button" class="label-menu-item btn-sort-bucket" data-label-id="${label.id}" data-sort="name">Sort tasks by name</button>
+                            <button type="button" class="label-menu-item btn-sort-bucket" data-label-id="${label.id}" data-sort="date">Sort tasks by date</button>
+                            <button type="button" class="label-menu-item btn-sort-bucket" data-label-id="${label.id}" data-sort="manual">Manual task order</button>
+                            <button type="button" class="label-menu-item btn-park-bucket" data-label-id="${label.id}">Park label</button>
+                            <div class="label-menu-divider"></div>
+                            ` : ''}
+                            <button class="label-menu-item" data-action="rename" data-label-id="${label.id}">
+                                <span class="material-symbols-outlined">edit</span>
+                                Rename
+                            </button>
+                            <button class="label-menu-item" data-action="color" data-label-id="${label.id}">
+                                <span class="material-symbols-outlined">palette</span>
+                                Change Color
+                                <input type="color" class="label-color-input" value="${label.color}" data-label-id="${label.id}" style="position:absolute; opacity:0; width:0; height:0; pointer-events:none;" />
+                            </button>
+                            ${isSystemLabel ? '' : `
+                            <div class="label-menu-divider"></div>
+                            <button class="label-menu-item label-menu-item-danger" data-action="delete" data-label-id="${label.id}">
+                                <span class="material-symbols-outlined">delete</span>
+                                Delete Label
+                            </button>
+                            `}
+                    </div>
+                </div>
+            </div>
+        </div>
+        `;
+
+        // Cards container (Always render this so empty buckets have a drop zone)
+        let cardsHtml = '<div class="bucket-cards" data-label-id="' + label.id + '">';
+        bucketTasks.forEach(task => {
+            const dueDateStr = task.dueDate ? this.formatDate(task.dueDate) : 'No date';
+            const isStarred = task.starred === true;
+            const isCompleted = task.completed === true || (isGallery && this.searchCompletedTasks.some(item => item.id === task.id));
+            const isInactive = isCompleted || task.archived === true || (isGallery && this.searchArchivedTasks.some(item => item.id === task.id));
+            const isParked = task.parked === true;
+            const inactiveLabel = isCompleted ? 'Completed' : (isInactive ? 'Archived' : '');
+            cardsHtml += `
+                <div class="task-card ${isStarred ? 'task-starred' : ''} ${isInactive ? 'task-inactive' : ''} ${isParked ? 'task-parked' : ''}" data-task-id="${task.id}" draggable="${!isInactive}">
+                    <div class="task-card-title-row">
+                        <div class="task-card-title" style="${isInactive ? 'text-decoration: line-through; opacity: 0.6;' : ''}">${this.escapeHtml(task.title)}${isInactive ? ` <span style="font-size: 0.7rem; font-weight: 400; color: var(--text-muted);">(${inactiveLabel})</span>` : ''}</div>
+                        <div class="task-card-actions">
+                            <button class="btn-icon btn-star-card ${isStarred ? 'starred' : ''}" data-task-id="${task.id}" data-tooltip="${isStarred ? 'Unstar' : 'Star'}" style="padding: 0;">
+                                <span class="material-symbols-outlined" style="font-size: 16px;">star</span>
+                            </button>
+                            ${isInactive ? '' : `<button class="btn-icon btn-park-card ${isParked ? 'parked-active' : ''}" data-task-id="${task.id}" data-tooltip="${isParked ? 'Remove from Tray' : 'Park Task'}" style="padding: 0;">
+                                <span class="material-symbols-outlined" style="font-size: 14px;">dock_to_bottom</span>
+                            </button>`}
+                            ${isInactive ? '' : `<button class="btn-icon btn-complete-task" data-task-id="${task.id}" data-tooltip="Complete Task" style="padding: 0;">
+                                <span class="material-symbols-outlined" style="font-size: 16px;">check_circle</span>
+                            </button>`}
+                        </div>
+                    </div>
+                    <div class="task-card-meta">
+                        ${task.dueDate ? `
+                        <div class="task-card-date-badge">
+                            <span class="material-symbols-outlined task-meta-icon">calendar_today</span>
+                            <span>${dueDateStr}</span>
+                        </div>
+                        ` : `
+                        <div style="display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted);">
+                            <span class="material-symbols-outlined task-meta-icon">calendar_today</span>
+                            <span>${dueDateStr}</span>
+                        </div>
+                        `}
+                        ${isGallery && task.attachments?.length ? '<span class="material-symbols-outlined task-meta-icon" title="Has attachments" aria-label="Has attachments">attach_file</span>' : ''}
+                        <div class="date-punches dashboard-punches">
+                            ${DASHBOARD_PUNCH_OFFSETS.map(offset => `
+                                <button class="btn-date-punch dashboard-punch" data-task-id="${task.id}" data-offset="${offset}" title="Add ${offset}">
+                                    ${offset}
+                                </button>
+                            `).join('')}
+                        </div>
+                    </div>
+                </div>
+            `;
+        });
+        cardsHtml += '</div>';
+
+        // Quick Add Task inline
+        const quickAddHtml = `
+            <div class="quick-add-task" style="padding: 10px; display: flex; gap: 8px;">
+                <input type="text" class="form-input form-input-sm quick-add-input" data-label-id="${label.id}" placeholder="Type task & press Enter..." />
+            </div>
+        `;
+
+        bucketEl.innerHTML = headerHtml + (isGallery
+            ? `<div class="gallery-tile-body" id="gallery-bucket-${label.id}" ${collapsed ? 'hidden' : ''}>${cardsHtml}${quickAddHtml}</div>`
+            : cardsHtml + quickAddHtml);
+        this.gridEl.appendChild(bucketEl);
     }
 
     bindEventsAfterRender() {
@@ -1461,12 +1580,6 @@ export class Dashboard {
             });
         });
 
-        // Close menus when clicking anywhere outside
-        const closeMenusHandler = () => {
-            this.gridEl.querySelectorAll('.label-options-menu').forEach(m => m.style.display = 'none');
-        };
-        document.addEventListener('click', closeMenusHandler, { once: true });
-
         // Rename action
         this.gridEl.querySelectorAll('.label-menu-item[data-action="rename"]').forEach(btn => {
             btn.addEventListener('click', (e) => {
@@ -1563,10 +1676,13 @@ export class Dashboard {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const labelId = btn.getAttribute('data-label-id');
-                const sortType = btn.getAttribute('data-sort'); // 'name' or 'date'
+                const sortType = btn.getAttribute('data-sort');
 
-                // If clicking the current sort type, fallback to manual maybe? Or just keep it. 
-                // Let's just set it so it overrides manual. If they want manual they drag.
+                if (this.viewMode === 'gallery') {
+                    btn.closest('.label-options-menu').style.display = 'none';
+                    this.saveGalleryChanges([[['sortModes', labelId], sortType]]);
+                    return;
+                }
                 this.bucketSortMode[labelId] = sortType;
 
                 // Save to localStorage
@@ -1576,6 +1692,40 @@ export class Dashboard {
                 this.render();
             });
         });
+
+        if (this.viewMode === 'buckets') this.bindBucketDragEvents();
+
+        // Date Punches (optimistic update)
+        const datePunches = this.gridEl.querySelectorAll('.dashboard-punch');
+        datePunches.forEach(btn => {
+            btn.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                const taskId = btn.getAttribute('data-task-id');
+                const offset = btn.getAttribute('data-offset');
+                const newDate = calculateOffsetDate(offset);
+
+                const task = this.tasks.find(t => t.id === taskId);
+                if (!task) return;
+
+                const prevDate = task.dueDate;
+                task.dueDate = newDate;
+                this.render();
+
+                try {
+                    await taskService.update(this.uid, this.workspaceId, this.boardId, taskId, { dueDate: newDate });
+                } catch (err) {
+                    console.error('Failed to update due date', err);
+                    task.dueDate = prevDate;
+                    this.render();
+                }
+            });
+        });
+    }
+
+    bindBucketDragEvents() {
+        this.bucketDragListeners?.abort();
+        this.bucketDragListeners = new AbortController();
+        const signal = this.bucketDragListeners.signal;
 
         // ── Drag and Drop ordering for Tasks within Buckets ──
         let taskDragThrottle = null;
@@ -1733,6 +1883,7 @@ export class Dashboard {
         });
 
         this.gridEl.addEventListener('dragover', (e) => {
+            if (this.viewMode !== 'buckets') return;
             e.preventDefault();
             e.dataTransfer.dropEffect = 'move';
 
@@ -1764,45 +1915,16 @@ export class Dashboard {
             } else {
                 this.gridEl.insertBefore(draggingBucket, targetBucket);
             }
-        });
-
-        // Date Punches (optimistic update)
-        const datePunches = this.gridEl.querySelectorAll('.dashboard-punch');
-        datePunches.forEach(btn => {
-            btn.addEventListener('click', async (e) => {
-                e.stopPropagation();
-                const taskId = btn.getAttribute('data-task-id');
-                const offset = btn.getAttribute('data-offset');
-                const newDate = calculateOffsetDate(offset);
-
-                const task = this.tasks.find(t => t.id === taskId);
-                if (!task) return;
-
-                // Store previous in case of failure
-                const prevDate = task.dueDate;
-                task.dueDate = newDate;
-
-                // Optimistic render
-                this.render();
-
-                try {
-                    await taskService.update(this.uid, this.workspaceId, this.boardId, taskId, { dueDate: newDate });
-                } catch (err) {
-                    console.error('Failed to update due date', err);
-                    task.dueDate = prevDate;
-                    this.render(); // Revert UI
-                }
-            });
-        });
+        }, { signal });
 
         // Also allow drop on the grid itself (needed to prevent default browser behavior)
         this.gridEl.addEventListener('drop', (e) => {
-            e.preventDefault();
-        });
+            if (this.viewMode === 'buckets') e.preventDefault();
+        }, { signal });
     }
 
-    getDragAfterElement(container, y) {
-        const draggableElements = [...container.querySelectorAll('.task-card:not(.dragging-task)')];
+    getDragAfterElement(container, y, selector = '.task-card:not(.dragging-task)') {
+        const draggableElements = [...container.querySelectorAll(selector)];
 
         return draggableElements.reduce((closest, child) => {
             const box = child.getBoundingClientRect();
@@ -1814,6 +1936,196 @@ export class Dashboard {
                 return closest;
             }
         }, { offset: Number.NEGATIVE_INFINITY }).element;
+    }
+
+    reorderGalleryBucket(sourceId, targetId, after) {
+        const order = this.getGalleryLabels(true).map(label => label.id);
+        const sourceIndex = order.indexOf(sourceId);
+        if (sourceIndex === -1 || sourceId === targetId) return;
+        order.splice(sourceIndex, 1);
+        const targetIndex = order.indexOf(targetId);
+        if (targetIndex === -1) return;
+        const insertIndex = targetIndex + Number(after);
+        if (sourceIndex === insertIndex) return;
+        order.splice(insertIndex, 0, sourceId);
+        return this.saveGalleryChanges([[['order'], order]]);
+    }
+
+    stepGalleryBucket(tile, direction) {
+        const sibling = direction < 0 ? tile.previousElementSibling : tile.nextElementSibling;
+        if (!sibling?.matches('.gallery-tile')) return;
+        tile.querySelector('.gallery-drag-handle').focus({ preventScroll: true });
+        this.reorderGalleryBucket(tile.dataset.labelId, sibling.dataset.labelId, direction > 0);
+    }
+
+    getGalleryDrop(event) {
+        const tile = event.target.closest('.gallery-tile');
+        if (!tile) return null;
+
+        const { taskId, labelId } = this.galleryDrag;
+        if (taskId) {
+            const collapsed = tile.classList.contains('gallery-collapsed');
+            const nextCard = collapsed ? null : this.getDragAfterElement(
+                tile.querySelector('.bucket-cards'), event.clientY,
+                `.task-card[draggable="true"]:not([data-task-id="${CSS.escape(taskId)}"])`
+            );
+            return { tile, nextCard, collapsed };
+        }
+
+        if (tile.dataset.labelId === labelId) return null;
+        const bounds = tile.getBoundingClientRect();
+        const vertical = getComputedStyle(this.gridEl).gridTemplateColumns.split(' ').length === 1;
+        const after = vertical
+            ? event.clientY > bounds.top + bounds.height / 2
+            : event.clientX > bounds.left + bounds.width / 2;
+        return { tile, vertical, after };
+    }
+
+    clearGalleryDrop() {
+        this.gridEl.querySelector('[data-gallery-insert]')?.removeAttribute('data-gallery-insert');
+        this.gridEl.querySelector('.gallery-task-target')?.classList.remove('gallery-task-target');
+        this.gridEl.querySelector('.gallery-task-before')?.classList.remove('gallery-task-before');
+    }
+
+    bindGalleryEvents(signal) {
+        this.gridEl.addEventListener('click', event => {
+            if (this.viewMode !== 'gallery') return;
+            const toggle = event.target.closest('.gallery-toggle');
+            if (toggle) {
+                this.saveGalleryChanges([[['collapsed', toggle.dataset.labelId], toggle.getAttribute('aria-expanded') === 'true']]);
+                return;
+            }
+            const step = event.target.closest('.gallery-step');
+            if (step) {
+                step.closest('.label-options-menu').style.display = 'none';
+                this.stepGalleryBucket(step.closest('.gallery-tile'), Number(step.dataset.step));
+            }
+        }, { signal });
+
+        this.gridEl.addEventListener('keydown', event => {
+            if (!event.target.matches('.gallery-drag-handle')) return;
+            const direction = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+            if (!direction) return;
+            event.preventDefault();
+            this.stepGalleryBucket(event.target.closest('.gallery-tile'), direction);
+        }, { signal });
+
+        this.gridEl.addEventListener('dragstart', event => {
+            if (this.viewMode !== 'gallery') return;
+            const handle = event.target.closest('.gallery-drag-handle');
+            const card = event.target.closest('.task-card[draggable="true"]');
+            if (!handle && !card) return;
+
+            const tile = event.target.closest('.gallery-tile');
+            const labelId = tile.dataset.labelId;
+            const taskId = card?.dataset.taskId;
+            const source = taskId ? card : tile;
+            this.galleryDrag = { source, labelId, taskId };
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData(taskId ? 'application/x-task-card' : 'application/x-gallery-bucket', taskId || labelId);
+            if (handle) {
+                const bounds = tile.getBoundingClientRect();
+                event.dataTransfer.setDragImage(tile, event.clientX - bounds.left, event.clientY - bounds.top);
+            }
+            requestAnimationFrame(() => {
+                if (this.galleryDrag?.source === source) source.classList.add(taskId ? 'dragging-task' : 'gallery-dragging');
+            });
+        }, { signal });
+
+        this.gridEl.addEventListener('dragover', event => {
+            if (this.viewMode !== 'gallery' || !this.galleryDrag) return;
+            this.clearGalleryDrop();
+            const drop = this.getGalleryDrop(event);
+            if (!drop) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            if (this.galleryDrag.taskId) {
+                drop.tile.classList.add('gallery-task-target');
+                drop.nextCard?.classList.add('gallery-task-before');
+            } else {
+                drop.tile.dataset.galleryInsert = drop.vertical
+                    ? (drop.after ? 'below' : 'above')
+                    : (drop.after ? 'after' : 'before');
+            }
+        }, { signal });
+
+        this.gridEl.addEventListener('dragleave', event => {
+            if (this.galleryDrag && !this.gridEl.contains(event.relatedTarget)) this.clearGalleryDrop();
+        }, { signal });
+
+        this.gridEl.addEventListener('drop', event => {
+            if (this.viewMode !== 'gallery' || !this.galleryDrag) return;
+            const drop = this.getGalleryDrop(event);
+            if (!drop) return;
+            event.preventDefault();
+            this.clearGalleryDrop();
+            const { taskId, labelId } = this.galleryDrag;
+            const targetId = drop.tile.dataset.labelId;
+            if (taskId) {
+                this.dropGalleryTask(taskId, labelId, targetId, drop.nextCard?.dataset.taskId, drop.collapsed, event.shiftKey);
+            } else {
+                this.reorderGalleryBucket(labelId, targetId, drop.after);
+            }
+        }, { signal });
+
+        document.addEventListener('dragend', () => {
+            if (!this.galleryDrag) return;
+            this.galleryDrag.source.classList.remove('dragging-task', 'gallery-dragging');
+            this.galleryDrag = null;
+            this.clearGalleryDrop();
+            document.querySelector('.calendar-drop-target')?.classList.remove('calendar-drop-target');
+            document.querySelector('.calendar-drag-active')?.classList.remove('calendar-drag-active');
+            const tooltip = document.getElementById('calendar-drag-tooltip');
+            if (tooltip) tooltip.style.display = 'none';
+            if (this.galleryRenderPending) {
+                this.galleryRenderPending = false;
+                this.render();
+            }
+        }, { signal });
+    }
+
+    async dropGalleryTask(taskId, sourceLabelId, targetLabelId, nextTaskId, collapsed, shiftKey) {
+        const task = this.tasks.find(item => item.id === taskId);
+        const source = this.labels.find(label => label.id === sourceLabelId);
+        const target = this.labels.find(label => label.id === targetLabelId);
+        if (!task || !source || !target || !this.taskIsInBucket(task, source)) return;
+
+        const move = (this.crossBucketDefault !== 'add') !== shiftKey;
+        const sortMode = this.bucketSortModes[targetLabelId] || 'manual';
+        const manualSort = !collapsed && sortMode !== 'manual';
+        const ordered = this.sortBucketTasks(this.tasks.filter(item => this.taskIsInBucket(item, target)), targetLabelId);
+        const previousIndex = ordered.indexOf(task);
+        if (previousIndex !== -1 && collapsed && (source === target || !move)) return;
+        const others = ordered.filter(item => item.id !== taskId);
+        const nextIndex = nextTaskId ? others.findIndex(item => item.id === nextTaskId) : -1;
+        const index = nextIndex < 0 ? others.length : nextIndex;
+        if (source === target && previousIndex === index) return;
+
+        const rank = item => item?.order?.[targetLabelId] || 0;
+        let orderUpdates = [];
+        if (!(collapsed && previousIndex !== -1)) {
+            const before = index === 0 ? rank(others[0]) - 100 : rank(others[index - 1]);
+            const after = index === others.length ? before + 200 : rank(others[index]);
+            const midpoint = (before + after) / 2;
+            if (!manualSort && before < midpoint && midpoint < after) {
+                orderUpdates = [[taskId, midpoint]];
+            } else {
+                // Existing tasks can share a rank. Rebase in display order when a midpoint is unavailable.
+                others.splice(index, 0, task);
+                orderUpdates = others.map((item, position) => [item, position * 100])
+                    .filter(([item, order]) => rank(item) !== order)
+                    .map(([item, order]) => [item.id, order]);
+            }
+        }
+        try {
+            await taskService.saveGalleryTaskDrop(this.uid, this.workspaceId, this.boardId, {
+                taskId, sourceLabelId, targetLabelId, sourceIsSystem: source.isSystem === true,
+                move, orderUpdates, manualSort
+            });
+        } catch (error) {
+            console.error('Failed to drop Gallery task:', error);
+            alert('Could not move the task. Please try again.');
+        }
     }
 
     isSavedSearchActive(savedSearch) {
@@ -1902,10 +2214,11 @@ export class Dashboard {
     }
 
     applySavedSearch(savedSearch) {
-        this.viewMode = 'table';
-        this.tablePreferencesChanged = true;
-        this.syncTableControls();
-        this.persistTablePreferences();
+        if (this.viewMode !== 'gallery') {
+            this.viewMode = 'table';
+            this.tablePreferencesChanged = true;
+            this.persistTablePreferences();
+        }
         this.searchQuery = savedSearch.query || '';
         this.searchIncludeCompleted = !!savedSearch.includeCompleted;
         this.searchIncludeArchived = !!savedSearch.includeArchived;
@@ -1977,6 +2290,7 @@ export class Dashboard {
         const signal = this._abortController.signal;
         const bucketsViewBtn = document.getElementById('btn-view-buckets');
         const tableViewBtn = document.getElementById('btn-view-table');
+        const galleryViewBtn = document.getElementById('btn-view-gallery');
         const tableGrouping = document.getElementById('table-grouping');
         const tableSecondaryGrouping = document.getElementById('table-secondary-grouping');
         const tagFilter = document.getElementById('tag-filter');
@@ -1997,13 +2311,18 @@ export class Dashboard {
         const setTableView = async (viewMode) => {
             this.tablePreferencesChanged = true;
             this.viewMode = viewMode;
-            this.syncTableControls();
             this.render();
             await this.persistTablePreferences();
         };
         bucketsViewBtn?.addEventListener('click', () => setTableView('buckets'), { signal });
         tableViewBtn?.addEventListener('click', () => setTableView('table'), { signal });
+        galleryViewBtn?.addEventListener('click', () => setTableView('gallery'), { signal });
         groupsSwitch?.addEventListener('change', () => {
+            if (this.viewMode === 'gallery') {
+                const collapsed = groupsSwitch.checked;
+                this.saveGalleryChanges(this.getGalleryLabels().map(label => [['collapsed', label.id], collapsed]));
+                return;
+            }
             if (this.viewMode !== 'table') return;
             if (groupsSwitch.checked) {
                 this.gridEl.querySelectorAll('.table-group').forEach(group => {
@@ -2017,6 +2336,10 @@ export class Dashboard {
                 this.collapsedTableSecondaryGroups.clear();
             }
             this.renderTableView();
+        }, { signal });
+        this.bindGalleryEvents(signal);
+        document.addEventListener('click', () => {
+            this.gridEl.querySelectorAll('.label-options-menu').forEach(menu => menu.style.display = 'none');
         }, { signal });
         tableGrouping?.addEventListener('change', async () => {
             this.tablePreferencesChanged = true;
@@ -2309,6 +2632,7 @@ export class Dashboard {
             searchInput.addEventListener('input', (e) => {
                 clearTimeout(searchDebounce);
                 searchDebounce = setTimeout(() => {
+                    if (signal.aborted) return;
                     this.searchQuery = e.target.value.trim();
                     updateSearchUI();
                 }, 300);
@@ -2458,39 +2782,14 @@ export class Dashboard {
 
         // ── Sort All By Date ──
         const btnSortAllDate = document.getElementById('btn-sort-all-date');
-        const sortAllDateLabel = document.getElementById('sort-all-date-label');
-
         if (btnSortAllDate) {
-            // Restore active state if every visible label is already sorted by date
-            const updateSortAllUI = () => {
-                const allByDate = this.labels.length > 0 &&
-                    this.labels.every(l => this.bucketSortMode[l.id] === 'date');
-                if (allByDate) {
-                    btnSortAllDate.classList.add('active');
-                    sortAllDateLabel.textContent = 'Sort Date';
-                } else {
-                    btnSortAllDate.classList.remove('active');
-                    sortAllDateLabel.textContent = 'Sort Date';
-                }
-            };
-            updateSortAllUI();
-
             btnSortAllDate.addEventListener('click', () => {
-                const allByDate = this.labels.length > 0 &&
-                    this.labels.every(l => this.bucketSortMode[l.id] === 'date');
-
-                if (allByDate) {
-                    // Toggle off — reset all buckets to manual
-                    this.labels.forEach(l => { this.bucketSortMode[l.id] = 'manual'; });
-                    btnSortAllDate.classList.remove('active');
-                    sortAllDateLabel.textContent = 'Sort Date';
-                } else {
-                    // Apply date sort to every bucket
-                    this.labels.forEach(l => { this.bucketSortMode[l.id] = 'date'; });
-                    btnSortAllDate.classList.add('active');
-                    sortAllDateLabel.textContent = 'Sort Date';
+                const mode = this.labels.every(label => this.bucketSortModes[label.id] === 'date') ? 'manual' : 'date';
+                if (this.viewMode === 'gallery') {
+                    this.saveGalleryChanges(this.labels.map(label => [['sortModes', label.id], mode]));
+                    return;
                 }
-
+                this.labels.forEach(label => { this.bucketSortMode[label.id] = mode; });
                 localStorage.setItem(`bucketSortMode_${this.boardId}`, JSON.stringify(this.bucketSortMode));
                 this.render();
             }, { signal });
@@ -2642,6 +2941,11 @@ export class Dashboard {
         }
 
         this.setupCalendarDropZone(signal);
+    }
+
+    updateSortAllUI() {
+        const allByDate = this.labels.length > 0 && this.labels.every(label => this.bucketSortModes[label.id] === 'date');
+        document.getElementById('btn-sort-all-date')?.classList.toggle('active', allByDate);
     }
 
     /**
