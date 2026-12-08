@@ -34,6 +34,7 @@ export class Dashboard {
         this.savedSearches = []; // Saved per-workspace search states
         this.viewMode = 'buckets';
         this.gallery = {};
+        this.gallerySearchCollapsed = new Map();
         this.collapseEmpty = false;
         this.galleryDrag = null;
         this.galleryRenderPending = false;
@@ -1069,6 +1070,20 @@ export class Dashboard {
         );
     }
 
+    setSearchQuery(query) {
+        if (this.searchQuery !== query) this.gallerySearchCollapsed.clear();
+        this.searchQuery = query;
+    }
+
+    setGalleryBucketsCollapsed(labelIds, collapsed) {
+        if (this.searchQuery) {
+            labelIds.forEach(id => this.gallerySearchCollapsed.set(id, collapsed));
+            this.render();
+            return;
+        }
+        this.saveGalleryChanges(labelIds.map(id => [['collapsed', id], collapsed]));
+    }
+
     taskIsInBucket(task, label) {
         return task.labels?.includes(label.id) || (label.isSystem && !task.labels?.length);
     }
@@ -1228,7 +1243,9 @@ export class Dashboard {
         visibleLabels.forEach((label) => {
             if (isGallery) {
                 const tasks = galleryMatches.filter(task => this.taskIsInBucket(task, label));
-                const collapsed = this.gallery.collapsed?.[label.id] ?? (!tasks.length && (filtered || this.collapseEmpty));
+                const collapsed = this.searchQuery
+                    ? (this.gallerySearchCollapsed.get(label.id) ?? !tasks.length)
+                    : (this.gallery.collapsed?.[label.id] ?? (!tasks.length && (filtered || this.collapseEmpty)));
                 this.renderBucket(label, tasks, collapsed);
                 return;
             }
@@ -1992,7 +2009,7 @@ export class Dashboard {
             if (this.viewMode !== 'gallery') return;
             const toggle = event.target.closest('.gallery-toggle');
             if (toggle) {
-                this.saveGalleryChanges([[['collapsed', toggle.dataset.labelId], toggle.getAttribute('aria-expanded') === 'true']]);
+                this.setGalleryBucketsCollapsed([toggle.dataset.labelId], toggle.getAttribute('aria-expanded') === 'true');
                 return;
             }
             const step = event.target.closest('.gallery-step');
@@ -2219,7 +2236,7 @@ export class Dashboard {
             this.tablePreferencesChanged = true;
             this.persistTablePreferences();
         }
-        this.searchQuery = savedSearch.query || '';
+        this.setSearchQuery(savedSearch.query || '');
         this.searchIncludeCompleted = !!savedSearch.includeCompleted;
         this.searchIncludeArchived = !!savedSearch.includeArchived;
 
@@ -2319,8 +2336,7 @@ export class Dashboard {
         galleryViewBtn?.addEventListener('click', () => setTableView('gallery'), { signal });
         groupsSwitch?.addEventListener('change', () => {
             if (this.viewMode === 'gallery') {
-                const collapsed = groupsSwitch.checked;
-                this.saveGalleryChanges(this.getGalleryLabels().map(label => [['collapsed', label.id], collapsed]));
+                this.setGalleryBucketsCollapsed(this.getGalleryLabels().map(label => label.id), groupsSwitch.checked);
                 return;
             }
             if (this.viewMode !== 'table') return;
@@ -2629,17 +2645,29 @@ export class Dashboard {
         };
 
         if (searchInput && searchClearBtn && searchIndicator) {
+            this.clearSearch = () => {
+                clearTimeout(searchDebounce);
+                this.setSearchQuery('');
+                updateSearchUI();
+            };
+
             searchInput.addEventListener('input', (e) => {
                 clearTimeout(searchDebounce);
                 searchDebounce = setTimeout(() => {
                     if (signal.aborted) return;
-                    this.searchQuery = e.target.value.trim();
+                    this.setSearchQuery(e.target.value.trim());
                     updateSearchUI();
                 }, 300);
             }, { signal });
 
             searchInput.addEventListener('keydown', (e) => {
                 if (e.key === 'Escape') {
+                    if (this.clearGallerySearch()) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        searchInput.blur();
+                        return;
+                    }
                     // Stage 1: If date filters are active, clear them first.
                     // Also clear any typed search text so a second Escape can fully exit.
                     if (this.currentFilterDate || this.currentFilterDateEnd) {
@@ -2651,22 +2679,18 @@ export class Dashboard {
                             this.render();
                         }
                         // Also wipe the typed query so the next Escape exits cleanly
-                        clearTimeout(searchDebounce);
-                        this.searchQuery = '';
-                        searchInput.value = '';
-                        updateSearchUI();
+                        this.clearSearch();
                         return;
                     }
 
                     // Stage 2: No date filters — clear search and blur the input to fully exit
-                    clearTimeout(searchDebounce);
-                    this.searchQuery = '';
-                    updateSearchUI();
+                    this.clearSearch();
                     searchInput.blur();
                 }
             }, { signal });
 
             searchClearBtn.addEventListener('click', () => {
+                if (this.clearGallerySearch()) return;
                 if (this.currentFilterDate || this.currentFilterDateEnd) {
                     if (this.calendar) {
                         this.calendar.clearSelection();
@@ -2678,8 +2702,7 @@ export class Dashboard {
                     return;
                 }
 
-                this.searchQuery = '';
-                updateSearchUI();
+                this.clearSearch();
             }, { signal });
         }
 
@@ -3090,17 +3113,26 @@ export class Dashboard {
         }
     }
 
+    clearGallerySearch() {
+        if (this.viewMode !== 'gallery' || this.currentView !== 'active' || !this.clearSearch) return false;
+        const input = document.getElementById('global-search');
+        if (!this.searchQuery && !input?.value.trim()) return false;
+        this.clearSearch();
+        return true;
+    }
+
     /**
      * Clear ALL active filters (search, star, date) and reset the dashboard view.
      * Called by the global Escape handler.
      * Returns true if any filter was cleared.
      */
     clearAllFilters() {
+        if (this.clearGallerySearch()) return true;
         let cleared = false;
 
         // Clear search
         if (this.searchQuery) {
-            this.searchQuery = '';
+            this.setSearchQuery('');
             const searchInput = document.getElementById('global-search');
             const searchClearBtn = document.getElementById('btn-clear-search');
             const searchIndicator = document.getElementById('search-indicator');
